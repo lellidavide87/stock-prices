@@ -85,8 +85,16 @@ jobs:
           W=$((NXT - NOW)); [ "$W" -gt 18000 ] && W=18000; [ "$W" -lt 60 ] && W=60
           echo "window opens $(date -u -d "@$NXT"); sleeping ${W}s, then handing over"
           sleep "$W"
-          QUEUED=$(gh run list --workflow=update-prices.yml --status=queued --json databaseId --jq 'length' || echo 0)
-          if [ "${QUEUED:-0}" -gt 0 ]; then echo "a run is already queued - not adding another"; exit 0; fi
+          # __STALEQ__ 11 Dec 2026: a run dispatched 7 Dec 19:19 UTC got STUCK in 'queued' forever, and this
+          # check counted it, so every hand-over said "already queued" and stopped. The feed froze at
+          # 8 Dec 20:08 UTC while every run reported success. Now a queued run older than 20 minutes is
+          # treated as dead: force-cancelled and NOT counted.
+          for id in $(gh run list --workflow=update-prices.yml --status=queued --json databaseId,createdAt --jq '.[] | select((now - (.createdAt|fromdateiso8601)) > 1200) | .databaseId' || true); do
+            echo "stale queued run $id - force-cancelling"
+            gh api -X POST "repos/${{ github.repository }}/actions/runs/$id/force-cancel" >/dev/null 2>&1 || gh run cancel "$id" || true
+          done
+          QUEUED=$(gh run list --workflow=update-prices.yml --status=queued --json databaseId,createdAt --jq '[.[] | select((now - (.createdAt|fromdateiso8601)) <= 1200)] | length' || echo 0)
+          if [ "${QUEUED:-0}" -gt 0 ]; then echo "a fresh run is already queued - not adding another"; exit 0; fi
           gh workflow run update-prices.yml --ref main
       - name: Fetch & commit loop (every ~6 min for the hour)
         if: steps.gate.outputs.open == 'true'
@@ -167,7 +175,15 @@ jobs:
           if [ "$HOUR" -lt 07 ] || [ "$HOUR" -gt 20 ]; then
             echo "outside 07:00-20:59 UTC (now ${HOUR}:00) - chain stops here, tomorrow's cron restarts it"; exit 0
           fi
-          QUEUED=$(gh run list --workflow=update-prices.yml --status=queued --json databaseId --jq 'length' || echo 0)
+          # __STALEQ__ 11 Dec 2026: a run dispatched 7 Dec 19:19 UTC got STUCK in 'queued' forever, and this
+          # check counted it, so every hand-over said "already queued" and stopped. The feed froze at
+          # 8 Dec 20:08 UTC while every run reported success. Now a queued run older than 20 minutes is
+          # treated as dead: force-cancelled and NOT counted.
+          for id in $(gh run list --workflow=update-prices.yml --status=queued --json databaseId,createdAt --jq '.[] | select((now - (.createdAt|fromdateiso8601)) > 1200) | .databaseId' || true); do
+            echo "stale queued run $id - force-cancelling"
+            gh api -X POST "repos/${{ github.repository }}/actions/runs/$id/force-cancel" >/dev/null 2>&1 || gh run cancel "$id" || true
+          done
+          QUEUED=$(gh run list --workflow=update-prices.yml --status=queued --json databaseId,createdAt --jq '[.[] | select((now - (.createdAt|fromdateiso8601)) <= 1200)] | length' || echo 0)
           if [ "${QUEUED:-0}" -gt 0 ]; then
             echo "a run is already queued ($QUEUED) - not adding another"; exit 0
           fi
